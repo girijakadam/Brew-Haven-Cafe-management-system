@@ -9,10 +9,13 @@ import com.brewhaven.entity.User;
 import com.brewhaven.security.UserPrincipal;
 import com.brewhaven.service.AuthService;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.HashMap;
 import java.util.Map;
 
 @RestController
@@ -20,9 +23,26 @@ import java.util.Map;
 public class AuthController {
 
     private final AuthService authService;
+    private final Environment environment;
 
-    public AuthController(AuthService authService) {
+    @Value("${app.demo.mode:${APP_DEMO_MODE:false}}")
+    private boolean demoMode;
+
+    @Value("${app.security.seed-demo-users:${APP_SEED_DEMO_USERS:false}}")
+    private boolean seedDemoUsers;
+
+    public AuthController(AuthService authService, Environment environment) {
         this.authService = authService;
+        this.environment = environment;
+    }
+
+    @GetMapping("/demo-config")
+    public ResponseEntity<Map<String, Object>> getDemoConfig() {
+        boolean isProd = environment != null && environment.matchesProfiles("prod", "production") && !demoMode;
+        boolean activeDemo = (demoMode || seedDemoUsers) && !isProd;
+        Map<String, Object> map = new HashMap<>();
+        map.put("demoMode", activeDemo);
+        return ResponseEntity.ok(map);
     }
 
     @PostMapping("/login")

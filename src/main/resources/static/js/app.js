@@ -20,8 +20,26 @@ const state = {
     orderTiming: 'IMMEDIATE',
     fulfilmentType: 'DINE_IN',
     selectedTable: null,
-    paymentMethod: 'UPI'
+    paymentMethod: 'UPI',
+    demoMode: false,
+    demoConfigLoaded: false
 };
+
+async function fetchDemoConfig() {
+    try {
+        const res = await fetch(`${API_BASE}/auth/demo-config`);
+        if (res.ok) {
+            const data = await res.json();
+            state.demoMode = !!data.demoMode;
+        } else {
+            state.demoMode = false;
+        }
+    } catch (e) {
+        state.demoMode = false;
+    } finally {
+        state.demoConfigLoaded = true;
+    }
+}
 
 // Cart isolation storage utilities
 function getCartStorageKey(user) {
@@ -437,12 +455,15 @@ function renderMenuItems() {
 }
 
 // Cart functions
-function addToCart(itemId, qty = 1) {
+function addToCart(itemId, qty = 1, itemObj = null) {
     if (state.user && state.user.role !== 'ROLE_CUSTOMER') {
         showToast('Only customer accounts can add items to cart.', 'error');
         return;
     }
-    const item = state.menuItems.find(i => i.id === itemId);
+    let item = itemObj || state.menuItems.find(i => i.id === itemId);
+    if (!item && window.aiSuggestedItemsCache && window.aiSuggestedItemsCache[itemId]) {
+        item = window.aiSuggestedItemsCache[itemId];
+    }
     if (!item) return;
 
     const existing = state.cart.find(c => c.itemId === itemId);
@@ -673,11 +694,17 @@ async function sendAIMessage(presetText = null) {
 
     try {
         const cartItemNames = state.cart.map(c => c.name);
+        if (!state.aiHistory) state.aiHistory = [];
+
+        const historyPayload = state.aiHistory.map(h => `${h.role}: ${h.content}`);
+
         const res = await fetch(`${API_BASE}/ai/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 message: msg,
+                conversationHistory: historyPayload,
+                conversationContext: state.aiHistory.length > 0 ? state.aiHistory[state.aiHistory.length - 1].content : '',
                 currentCartItems: cartItemNames,
                 dietaryPreference: state.vegOnly ? 'veg' : 'all'
             })
@@ -685,6 +712,16 @@ async function sendAIMessage(presetText = null) {
 
         const data = await res.json();
         if (res.ok && messagesContainer) {
+            state.aiHistory.push({ role: 'user', content: msg });
+            state.aiHistory.push({ role: 'assistant', content: data.reply });
+
+            if (data.suggestedItems && data.suggestedItems.length > 0) {
+                window.aiSuggestedItemsCache = window.aiSuggestedItemsCache || {};
+                data.suggestedItems.forEach(item => {
+                    window.aiSuggestedItemsCache[item.id] = item;
+                });
+            }
+
             let suggestionsHtml = '';
             if (data.suggestedItems && data.suggestedItems.length > 0) {
                 suggestionsHtml = `
@@ -693,7 +730,7 @@ async function sendAIMessage(presetText = null) {
                         <div style="display:flex; flex-direction:column; gap:0.4rem; margin-top:0.3rem;">
                             ${data.suggestedItems.map(item => `
                                 <div style="display:flex; justify-content:space-between; align-items:center; background:#faf5ed; padding:0.3rem 0.5rem; border-radius:4px;">
-                                    <span style="font-size:0.82rem;">${item.name} (₹${item.price})</span>
+                                    <span style="font-size:0.82rem;">${item.name} (₹${item.price.toFixed ? item.price.toFixed(2) : item.price})</span>
                                     <button class="btn-primary" style="padding:0.15rem 0.5rem; font-size:0.75rem;" onclick="addToCart(${item.id})">+ Add</button>
                                 </div>
                             `).join('')}
@@ -750,24 +787,50 @@ function clearPasswordFields() {
 
 let currentLoginRole = 'CUSTOMER';
 
-function openLoginModal(role = 'CUSTOMER') {
+async function openLoginModal(role = 'CUSTOMER') {
     if (role === true) role = 'STAFF';
     if (role === false || !role) role = 'CUSTOMER';
     currentLoginRole = role;
 
+    if (!state.demoConfigLoaded) {
+        await fetchDemoConfig();
+    }
+    renderLoginModal(role);
+}
+
+function renderLoginModal(role = 'CUSTOMER') {
+    currentLoginRole = role;
     const body = document.getElementById('authModalBody');
     if (!body) return;
 
     let roleTitle = 'Customer Sign In';
-    let roleDesc = 'Sign in with your registered Full Name / Username or Mobile Number.';
-    let identifierLabel = 'Registered Name / Mobile Number';
-    let identifierPlaceholder = 'e.g. Aarav Sharma or 9876543212';
+    let roleDesc = 'Sign in with your registered Full Name / Username, Mobile Number or Demo Email.';
+    let identifierLabel = 'Registered Name / Mobile / Email';
+    let identifierPlaceholder = 'e.g. customer@brewhaven.com or Aarav Sharma';
     let identifierType = 'text';
-    let demoHtml = `
-        <div style="text-align:center; margin-top:0.8rem; font-size:0.85rem; color:var(--text-muted);">
-            Demo Customer: <a href="#" onclick="fillLoginIdentifier('Aarav Sharma')">Aarav Sharma</a> | <a href="#" onclick="fillLoginIdentifier('9876543212')">9876543212</a>
-        </div>
-    `;
+
+    let demoHtml = '';
+    if (state.demoMode) {
+        let demoEmail = 'customer@brewhaven.com';
+        let demoPassword = 'customer123';
+        if (role === 'STAFF') {
+            demoEmail = 'staff@brewhaven.com';
+            demoPassword = 'staff123';
+        } else if (role === 'ADMIN') {
+            demoEmail = 'admin@brewhaven.com';
+            demoPassword = 'admin123';
+        }
+
+        demoHtml = `
+            <div class="demo-credentials-box" style="margin-top:0.85rem; padding:0.65rem 0.85rem; background:var(--bg-cream); border:1px solid var(--border-color); border-radius:var(--radius-sm); font-size:0.83rem; line-height:1.5;">
+                <div><span style="color:var(--text-muted);">Demo Email:</span> <strong>${demoEmail}</strong></div>
+                <div><span style="color:var(--text-muted);">Demo Password:</span> <strong>${demoPassword}</strong></div>
+                <div style="margin-top:0.35rem; text-align:right;">
+                    <button type="button" class="btn-outline" style="padding:0.25rem 0.65rem; font-size:0.78rem; font-weight:600; cursor:pointer;" onclick="fillDemoCredentials('${demoEmail}', '${demoPassword}')">Fill Demo Credentials</button>
+                </div>
+            </div>
+        `;
+    }
 
     if (role === 'STAFF') {
         roleTitle = 'Staff & Barista Sign In';
@@ -775,22 +838,12 @@ function openLoginModal(role = 'CUSTOMER') {
         identifierLabel = 'Staff Email Address';
         identifierPlaceholder = 'e.g. staff@brewhaven.com';
         identifierType = 'email';
-        demoHtml = `
-            <div style="text-align:center; margin-top:0.8rem; font-size:0.85rem; color:var(--text-muted);">
-                Demo Staff: <a href="#" onclick="fillLoginIdentifier('staff@brewhaven.com')">staff@brewhaven.com</a>
-            </div>
-        `;
     } else if (role === 'ADMIN') {
         roleTitle = 'Admin Portal Sign In';
         roleDesc = 'Administrative management portal. Sign in with your registered email.';
         identifierLabel = 'Admin Email Address';
         identifierPlaceholder = 'e.g. admin@brewhaven.com';
         identifierType = 'email';
-        demoHtml = `
-            <div style="text-align:center; margin-top:0.8rem; font-size:0.85rem; color:var(--text-muted);">
-                Demo Admin: <a href="#" onclick="fillLoginIdentifier('admin@brewhaven.com')">admin@brewhaven.com</a>
-            </div>
-        `;
     }
 
     body.innerHTML = `
@@ -830,14 +883,15 @@ function openLoginModal(role = 'CUSTOMER') {
 
 function switchLoginRole(newRole) {
     clearPasswordFields();
-    openLoginModal(newRole);
+    renderLoginModal(newRole);
     clearPasswordFields();
 }
 
-function fillLoginIdentifier(identifier) {
+function fillDemoCredentials(identifier, password) {
     const idEl = document.getElementById('loginIdentifier');
+    const pwdEl = document.getElementById('loginPassword');
     if (idEl) idEl.value = identifier;
-    clearPasswordFields();
+    if (pwdEl) pwdEl.value = password;
 }
 
 function openRegisterModal() {
@@ -1004,6 +1058,7 @@ async function submitReview() {
 
 // Global page initialization
 document.addEventListener('DOMContentLoaded', () => {
+    fetchDemoConfig();
     renderNavigation();
     checkAuth();
     loadCategories();

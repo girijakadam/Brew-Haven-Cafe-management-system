@@ -80,7 +80,7 @@ public class SecurityConfig {
                     "/css/**", "/js/**", "/images/**", "/favicon.ico", "/h2-console/**"
                 ).permitAll()
                 // Authentication public endpoints
-                .requestMatchers("/api/auth/login", "/api/auth/register").permitAll()
+                .requestMatchers("/api/auth/login", "/api/auth/register", "/api/auth/demo-config").permitAll()
                 .requestMatchers("/api/auth/me", "/api/auth/change-password").authenticated()
                 // AI analytics vs public recommendations
                 .requestMatchers("/api/ai/insights").hasRole("ADMIN")

@@ -17,7 +17,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -61,13 +60,17 @@ public class AIService {
         String userQuery = (request.getMessage() != null) ? request.getMessage().trim() : "";
         List<MenuItem> allAvailableItems = menuItemRepository.findByIsAvailableTrue();
 
-        // Check if external LLM API is available
+        // 1. External LLM: Gemini
         if (geminiApiKey != null && !geminiApiKey.isBlank()) {
             try {
                 String aiText = callGeminiApi(userQuery, allAvailableItems, request);
                 if (aiText != null && !aiText.isBlank()) {
                     List<MenuItemDto> matchedItems = extractMatchedItems(aiText, allAvailableItems);
-                    List<String> pairings = generatePairings(matchedItems, allAvailableItems);
+                    if (matchedItems.isEmpty()) {
+                        AIChatResponse fallback = runHeuristicBaristaEngine(userQuery, allAvailableItems, request);
+                        matchedItems = fallback.getSuggestedItems();
+                    }
+                    List<String> pairings = generatePairings(matchedItems, allAvailableItems, userQuery);
                     return new AIChatResponse(aiText, matchedItems, pairings, "Google Gemini (" + geminiModel + ")");
                 }
             } catch (Exception e) {
@@ -75,12 +78,17 @@ public class AIService {
             }
         }
 
+        // 2. External LLM: Groq
         if (groqApiKey != null && !groqApiKey.isBlank()) {
             try {
                 String aiText = callGroqApi(userQuery, allAvailableItems, request);
                 if (aiText != null && !aiText.isBlank()) {
                     List<MenuItemDto> matchedItems = extractMatchedItems(aiText, allAvailableItems);
-                    List<String> pairings = generatePairings(matchedItems, allAvailableItems);
+                    if (matchedItems.isEmpty()) {
+                        AIChatResponse fallback = runHeuristicBaristaEngine(userQuery, allAvailableItems, request);
+                        matchedItems = fallback.getSuggestedItems();
+                    }
+                    List<String> pairings = generatePairings(matchedItems, allAvailableItems, userQuery);
                     return new AIChatResponse(aiText, matchedItems, pairings, "Groq (" + groqModel + ")");
                 }
             } catch (Exception e) {
@@ -88,7 +96,7 @@ public class AIService {
             }
         }
 
-        // Built-in intelligent cafe barista NLP engine
+        // 3. Built-in intelligent cafe barista NLP engine
         return runHeuristicBaristaEngine(userQuery, allAvailableItems, request);
     }
 
@@ -139,92 +147,166 @@ public class AIService {
         return new AIChatResponse(insight, Collections.emptyList(), List.of("Bundle coffees with pastries", "Feature afternoon combo deals", "Stock alert for top sellers"), "Brew Haven Cafe Brain Engine");
     }
 
-    private AIChatResponse runHeuristicBaristaEngine(String query, List<MenuItem> items, AIChatRequest request) {
-        String lower = query.toLowerCase();
-        List<MenuItem> recommendations = new ArrayList<>();
-        StringBuilder reply = new StringBuilder();
+    public AIChatResponse runHeuristicBaristaEngine(String query, List<MenuItem> items, AIChatRequest request) {
+        String lower = (query != null) ? query.toLowerCase().trim() : "";
+        List<String> history = (request != null && request.getConversationHistory() != null)
+                ? request.getConversationHistory()
+                : Collections.emptyList();
+        String historyText = String.join(" ", history).toLowerCase();
 
-        boolean wantsPizza = lower.contains("pizza") || lower.contains("margherita") || lower.contains("farmhouse") || lower.contains("paneer tikka");
-        boolean wantsPasta = lower.contains("pasta") || lower.contains("alfredo") || lower.contains("white sauce") || lower.contains("red sauce") || lower.contains("pink sauce") || lower.contains("penne");
+        boolean prevDiscussedHeat = historyText.contains("hot") || historyText.contains("heat") ||
+                                    historyText.contains("summer") || historyText.contains("warm") ||
+                                    historyText.contains("sunny");
+        boolean prevDiscussedCold = historyText.contains("cold") || historyText.contains("drink") ||
+                                    historyText.contains("chilled") || historyText.contains("beverage") ||
+                                    historyText.contains("cooler") || historyText.contains("mojito");
+
+        // Intent detection
+        boolean isHotWeather = detectHotWeatherIntent(lower);
+        boolean isSummerClarification = detectSummerIntent(lower, prevDiscussedHeat || prevDiscussedCold);
+        boolean wantsColdDrinks = detectColdDrinksIntent(lower, prevDiscussedHeat || prevDiscussedCold);
+        boolean wantsSpicy = detectSpicyIntent(lower);
+        boolean wantsDessert = detectDessertIntent(lower);
+        boolean wantsHungry = detectHungryIntent(lower);
+
+        // Specific category queries
+        boolean wantsPizza = lower.contains("pizza") || lower.contains("margherita") || lower.contains("farmhouse");
+        boolean wantsPasta = lower.contains("pasta") || lower.contains("alfredo") || lower.contains("white sauce") ||
+                             lower.contains("red sauce") || lower.contains("pink sauce") || lower.contains("penne") || lower.contains("fusilli");
         boolean wantsBurger = lower.contains("burger") || lower.contains("cheeseburger") || lower.contains("patty");
         boolean wantsSandwich = lower.contains("sandwich") || lower.contains("panini") || lower.contains("toastie") || lower.contains("sourdough");
         boolean wantsSnack = lower.contains("snack") || lower.contains("starter") || lower.contains("fries") || lower.contains("garlic bread") || lower.contains("nachos");
-        boolean wantsCoffee = lower.contains("coffee") || lower.contains("cappuccino") || lower.contains("latte") || lower.contains("espresso") || lower.contains("cold coffee") || lower.contains("caffeine");
-        boolean wantsTea = lower.contains("tea") || lower.contains("chai") || lower.contains("matcha") || lower.contains("green tea") || lower.contains("earl grey");
-        boolean wantsMojito = lower.contains("mojito") || lower.contains("cooler") || lower.contains("blue curacao") || lower.contains("mocktail") || lower.contains("cold beverage") || lower.contains("refresher");
-        boolean wantsShake = lower.contains("shake") || lower.contains("milkshake") || lower.contains("oreo") || lower.contains("mango");
-        boolean wantsSweet = lower.contains("sweet") || lower.contains("dessert") || lower.contains("brownie") || lower.contains("cheesecake") || lower.contains("chocolate");
-        boolean wantsVeg = lower.contains("veg") || lower.contains("vegetarian") || "veg".equalsIgnoreCase(request.getDietaryPreference());
+        boolean wantsCoffee = lower.contains("coffee") || lower.contains("cappuccino") || lower.contains("espresso") || lower.contains("latte") || lower.contains("macchiato");
+        boolean wantsTea = lower.contains("tea") || lower.contains("chai") || lower.contains("matcha") || lower.contains("earl grey");
+        boolean wantsMojito = lower.contains("mojito") || lower.contains("cooler") || lower.contains("blue curacao") || lower.contains("lemonade");
+        boolean wantsShake = lower.contains("shake") || lower.contains("milkshake");
+        boolean wantsVeg = lower.contains("veg") || lower.contains("vegetarian") ||
+                           (request != null && "veg".equalsIgnoreCase(request.getDietaryPreference()));
 
-        if (wantsPizza) {
-            reply.append("🍕 **Chef's Pizza Recommendation**: Freshly stone-baked hand-stretched pizzas with gooey mozzarella! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Pizza"))
-                    .limit(2)
-                    .forEach(recommendations::add);
+        List<MenuItem> recommendations = new ArrayList<>();
+        StringBuilder reply = new StringBuilder();
+
+        // 1. Hot weather intent (Test 1: "It's too hot.")
+        if (isHotWeather) {
+            reply.append("It really is hot today! Would you like a refreshing cold drink or chilled cooler to help you beat the heat? Here are our popular handcrafted cold beverages, fruit mojitos, and iced coffee:");
+            recommendations.addAll(getChilledRecommendations(items, 4));
+        }
+        // 2. Summer weather / clarification intent (Test 2: "I mean it's summer.")
+        else if (isSummerClarification) {
+            reply.append("Ah, absolutely! Summer calls for crisp, icy refreshments to beat the summer heat and keep you energized. Here are our top handcrafted summer coolers, sparkling mojitos, and chilled beverages:");
+            recommendations.addAll(getSummerRecommendations(items, 4));
+        }
+        // 3. Cold drinks intent (Test 3: "I want something cold.")
+        else if (wantsColdDrinks || wantsMojito) {
+            reply.append("We've got wonderful chilled options to quench your thirst! Here are our handcrafted mojitos, thick milkshakes, cold coffee, and sparkling cold beverages:");
+            recommendations.addAll(getColdDrinksRecommendations(items, 4));
+        }
+        // 4. Spicy food intent (Test 4: "Suggest something spicy.")
+        else if (wantsSpicy) {
+            reply.append("Craving that fiery kick? Here are our most flavorful spicy dishes from the kitchen, packed with zesty herbs and fiery spices:");
+            List<MenuItem> spicyItems = getSpicyItems(items);
+            if (!spicyItems.isEmpty()) {
+                recommendations.addAll(spicyItems.stream().limit(4).collect(Collectors.toList()));
+            } else {
+                // Politely suggest closest savory alternatives if spicy items unavailable
+                reply.setLength(0);
+                reply.append("Our spiciest specialties are currently unavailable, but here are our closest flavorful savory chef favorites with rich seasonings:");
+                recommendations.addAll(getSavoryItems(items, 4));
+            }
+        }
+        // 5. Dessert intent (Test 5: "I want dessert.")
+        else if (wantsDessert) {
+            reply.append("Indulge your sweet tooth! Here are our handcrafted decadent desserts to finish your cafe visit on a delightful note:");
+            List<MenuItem> desserts = getDessertItems(items);
+            if (!desserts.isEmpty()) {
+                recommendations.addAll(desserts.stream().limit(4).collect(Collectors.toList()));
+            } else {
+                // Politely suggest closest alternatives (sweet shakes)
+                reply.setLength(0);
+                reply.append("Our bakery desserts are fresh out of the oven and currently restocking, but here are our closest sweet alternatives like our thick Belgian chocolate and Alphonso mango shakes:");
+                recommendations.addAll(getSweetShakes(items, 3));
+            }
+        }
+        // 6. Hearty meal / hunger intent
+        else if (wantsHungry) {
+            reply.append("Feeling hungry? Here are hearty, freshly prepared favorites from our kitchen to satisfy your appetite:");
+            recommendations.addAll(getHeartyMeals(items, 4));
+        }
+        // 7. Category queries
+        else if (wantsPizza) {
+            List<MenuItem> pizzaItems = getCategoryItems(items, "Pizza");
+            if (!pizzaItems.isEmpty()) {
+                reply.append("🍕 **Chef's Pizza Recommendation**: Freshly stone-baked hand-stretched artisan pizzas with gooey mozzarella!");
+                recommendations.addAll(pizzaItems.stream().limit(3).collect(Collectors.toList()));
+            } else {
+                reply.append("Our stone-baked pizzas are currently sold out, but here are our closest savory alternatives like our artisan sourdough paninis and gourmet burgers:");
+                recommendations.addAll(getSavoryItems(items, 3));
+            }
         } else if (wantsPasta) {
-            reply.append("🍝 **Pasta Delights**: Creamy, zesty Italian pastas cooked al dente! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Pasta"))
-                    .limit(2)
-                    .forEach(recommendations::add);
+            List<MenuItem> pastaItems = getCategoryItems(items, "Pasta");
+            if (!pastaItems.isEmpty()) {
+                reply.append("🍝 **Pasta Delights**: Creamy, zesty Italian pastas cooked al dente in signature sauces!");
+                recommendations.addAll(pastaItems.stream().limit(3).collect(Collectors.toList()));
+            } else {
+                reply.append("Our Italian pasta dishes are currently sold out, but here are our closest savory alternatives:");
+                recommendations.addAll(getSavoryItems(items, 3));
+            }
         } else if (wantsBurger) {
-            reply.append("🍔 **Gourmet Burgers**: Juicy patties in butter-toasted brioche with melted cheese! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Burgers"))
-                    .limit(2)
-                    .forEach(recommendations::add);
+            List<MenuItem> burgerItems = getCategoryItems(items, "Burgers");
+            if (!burgerItems.isEmpty()) {
+                reply.append("🍔 **Gourmet Burgers**: Juicy grilled patties in butter-toasted brioche with melted cheese!");
+                recommendations.addAll(burgerItems.stream().limit(3).collect(Collectors.toList()));
+            } else {
+                reply.append("Our gourmet burgers are currently unavailable, but here are our closest savory alternatives:");
+                recommendations.addAll(getSavoryItems(items, 3));
+            }
         } else if (wantsSandwich) {
-            reply.append("🥪 **Artisan Sandwiches**: Golden grilled sourdough paninis and Bombay toasties! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Sandwiches"))
-                    .limit(2)
-                    .forEach(recommendations::add);
+            List<MenuItem> sandwichItems = getCategoryItems(items, "Sandwiches");
+            if (!sandwichItems.isEmpty()) {
+                reply.append("🥪 **Artisan Sandwiches**: Golden grilled sourdough paninis and Bombay toasties!");
+                recommendations.addAll(sandwichItems.stream().limit(3).collect(Collectors.toList()));
+            } else {
+                reply.append("Our artisan sandwiches are currently sold out, but here are our closest savory alternatives:");
+                recommendations.addAll(getSavoryItems(items, 3));
+            }
         } else if (wantsSnack) {
-            reply.append("🍟 **Crispy Starters**: Cheesy garlic bread, peri-peri fries, and loaded Mexican nachos! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Snacks & Starters"))
-                    .limit(2)
-                    .forEach(recommendations::add);
+            List<MenuItem> snackItems = getCategoryItems(items, "Snacks & Starters");
+            reply.append("🍟 **Crispy Starters**: Cheesy garlic bread, peri-peri fries, and loaded Mexican nachos!");
+            recommendations.addAll(snackItems.stream().limit(3).collect(Collectors.toList()));
         } else if (wantsCoffee) {
-            reply.append("☕ **Handcrafted Brews**: Single-origin espresso, thick cold coffee, and velvety cappuccinos! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Coffee"))
-                    .limit(2)
-                    .forEach(recommendations::add);
-        } else if (wantsMojito) {
-            reply.append("🍹 **Chilled Coolers**: Fizzy sparkling virgin mojitos and fruit refreshers! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Cold Beverages"))
-                    .limit(2)
-                    .forEach(recommendations::add);
-        } else if (wantsShake) {
-            reply.append("🥤 **Thick Shakes**: Decadent Belgian chocolate, Oreo, and Alphonso mango shakes! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Milkshakes"))
-                    .limit(2)
-                    .forEach(recommendations::add);
+            List<MenuItem> coffeeItems = getCategoryItems(items, "Coffee");
+            reply.append("☕ **Handcrafted Brews**: Single-origin espresso, velvety cappuccinos, and thick cold coffee!");
+            recommendations.addAll(coffeeItems.stream().limit(3).collect(Collectors.toList()));
         } else if (wantsTea) {
-            reply.append("🍵 **Aromatic Teas**: Spiced kadak masala chai and soothing whole-leaf teas! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Tea"))
-                    .limit(2)
-                    .forEach(recommendations::add);
-        } else if (wantsSweet) {
-            reply.append("🍰 **Sweet Delicacies**: Warm walnut brownies and creamy New York cheesecakes! ");
-            items.stream()
-                    .filter(i -> i.getCategory() != null && i.getCategory().getName().equalsIgnoreCase("Desserts"))
-                    .limit(2)
-                    .forEach(recommendations::add);
+            List<MenuItem> teaItems = getCategoryItems(items, "Tea");
+            reply.append("🍵 **Aromatic Teas**: Spiced kadak masala chai and soothing whole-leaf teas!");
+            recommendations.addAll(teaItems.stream().limit(3).collect(Collectors.toList()));
+        } else if (wantsShake) {
+            List<MenuItem> shakeItems = getCategoryItems(items, "Milkshakes");
+            reply.append("🥤 **Thick Shakes**: Decadent Belgian chocolate, Oreo hazelnut, and Alphonso mango shakes!");
+            recommendations.addAll(shakeItems.stream().limit(3).collect(Collectors.toList()));
         }
 
+        // 8. Polite fallback if no match or greeting (e.g. "hi", "hello", "what do you recommend?")
         if (recommendations.isEmpty()) {
-            // Curate a signature multi-cuisine feast from active database items
-            items.stream().filter(i -> i.getName().contains("Pizza") || i.getName().contains("Pasta") || i.getName().contains("Burger")).limit(3).forEach(recommendations::add);
-            if (recommendations.isEmpty()) {
-                recommendations.addAll(items.stream().limit(3).collect(Collectors.toList()));
-            }
-            reply.append("Welcome to Brew Haven Multi-Cuisine Cafe! Here are our bestselling signature delicacies curated from today's live menu:");
+            reply.setLength(0);
+            reply.append("Welcome to Brew Haven Multi-Cuisine Cafe! I'm your AI Cafe Advisor. Whether you're craving refreshing cold drinks, handcrafted espresso, stone-baked pizzas, or sweet desserts, I'm here to help. Here is a curated selection from our live menu:");
+            recommendations.addAll(getBalancedShowcase(items));
+        }
+
+        // Strict safety guard: Never recommend pizzas or hot food for cold drink/weather intents
+        if (isHotWeather || isSummerClarification || wantsColdDrinks || wantsMojito) {
+            recommendations = recommendations.stream()
+                    .filter(i -> {
+                        String cat = (i.getCategory() != null) ? i.getCategory().getName().toLowerCase() : "";
+                        String name = i.getName().toLowerCase();
+                        boolean isPizza = cat.contains("pizza") || name.contains("pizza");
+                        boolean isPasta = cat.contains("pasta") || name.contains("pasta");
+                        boolean isBurger = cat.contains("burger") || name.contains("burger");
+                        boolean isSandwich = cat.contains("sandwich") || name.contains("panini");
+                        return !isPizza && !isPasta && !isBurger && !isSandwich;
+                    })
+                    .collect(Collectors.toList());
         }
 
         // Apply veg filter if requested
@@ -232,19 +314,253 @@ public class AIService {
             recommendations = recommendations.stream().filter(MenuItem::getIsVegetarian).collect(Collectors.toList());
         }
 
-        List<MenuItemDto> dtoList = recommendations.stream().map(menuService::toMenuItemDto).collect(Collectors.toList());
-        List<String> pairings = generatePairings(dtoList, items);
+        // Ensure unique recommendations
+        List<MenuItem> uniqueRecs = new ArrayList<>();
+        Set<Long> seenIds = new HashSet<>();
+        for (MenuItem item : recommendations) {
+            if (item != null && seenIds.add(item.getId())) {
+                uniqueRecs.add(item);
+            }
+        }
+
+        List<MenuItemDto> dtoList = uniqueRecs.stream().map(menuService::toMenuItemDto).collect(Collectors.toList());
+        List<String> pairings = generatePairings(dtoList, items, lower);
 
         return new AIChatResponse(reply.toString().trim(), dtoList, pairings, "Brew Haven Multi-Cuisine AI Engine");
     }
 
-    private List<String> generatePairings(List<MenuItemDto> selected, List<MenuItem> allItems) {
+    private boolean detectHotWeatherIntent(String lower) {
+        boolean mentionsHotBeverage = lower.contains("hot coffee") || lower.contains("hot tea") ||
+                                      lower.contains("hot chocolate") || lower.contains("hot cappuccino");
+        boolean mentionsHotAndSpicy = lower.contains("hot and spicy") || lower.contains("hot & spicy");
+        if (mentionsHotBeverage || mentionsHotAndSpicy) return false;
+
+        return lower.contains("too hot") || lower.contains("so hot") || lower.contains("very hot") ||
+               lower.contains("it's hot") || lower.contains("its hot") || lower.contains("feeling hot") ||
+               lower.contains("feeling warm") || lower.contains("scorching") || lower.contains("heatwave") ||
+               lower.contains("heat wave") || lower.contains("beat the heat") || lower.contains("sweating") ||
+               lower.contains("sunny outside") || lower.equals("hot") || lower.equals("it's too hot.") ||
+               lower.matches(".*\\b(too hot|so hot|scorching|heat|sweating)\\b.*");
+    }
+
+    private boolean detectSummerIntent(String lower, boolean prevHeatOrColdContext) {
+        boolean containsSummer = lower.contains("summer");
+        boolean isClarification = lower.startsWith("i mean") || lower.contains("i meant") ||
+                                  lower.startsWith("actually") || lower.startsWith("rather");
+        return containsSummer || (isClarification && prevHeatOrColdContext);
+    }
+
+    private boolean detectColdDrinksIntent(String lower, boolean prevHeatOrColdContext) {
+        return lower.contains("something cold") || lower.contains("cold drink") || lower.contains("cold drinks") ||
+               lower.contains("cold beverage") || lower.contains("cold beverages") || lower.contains("chilled drink") ||
+               lower.contains("chilled beverage") || lower.contains("something to drink") || lower.contains("iced drink") ||
+               lower.contains("refreshing drink") || lower.contains("cool drink") || lower.contains("cool drinks") ||
+               lower.contains("ice cold") || lower.contains("quench") || lower.contains("mojito") ||
+               lower.contains("milkshake") || lower.contains("cold coffee") || lower.contains("iced coffee") ||
+               lower.contains("frappe") || lower.contains("chilled") ||
+               (lower.contains("cold") && !lower.contains("cold weather") && !lower.contains("cough"));
+    }
+
+    private boolean detectSpicyIntent(String lower) {
+        return lower.contains("spicy") || lower.contains("spice") || lower.contains("chili") ||
+               lower.contains("chilli") || lower.contains("tikka") || lower.contains("fiery") ||
+               lower.contains("peri peri") || lower.contains("peri-peri") || lower.contains("hot and spicy") ||
+               lower.contains("hot & spicy") || lower.contains("jalapeno") || lower.contains("jalapeño");
+    }
+
+    private boolean detectDessertIntent(String lower) {
+        return lower.contains("dessert") || lower.contains("sweet") || lower.contains("sweets") ||
+               lower.contains("sweet tooth") || lower.contains("sweet craving") || lower.contains("brownie") ||
+               lower.contains("cheesecake") || lower.contains("cake") || lower.contains("pastry") ||
+               lower.contains("chocolate treat");
+    }
+
+    private boolean detectHungryIntent(String lower) {
+        return lower.contains("hungry") || lower.contains("starving") || lower.contains("meal") ||
+               lower.contains("lunch") || lower.contains("dinner") || lower.contains("something to eat") ||
+               lower.contains("bite to eat") || lower.contains("food");
+    }
+
+    // Recommendation helpers prioritizing Cold Beverages, Milkshakes, Mojitos, Iced Coffee
+    private List<MenuItem> getColdDrinksRecommendations(List<MenuItem> items, int limit) {
+        List<MenuItem> recs = new ArrayList<>();
+
+        // 1. Mojitos & Cold Beverages
+        items.stream()
+                .filter(i -> i.getName().toLowerCase().contains("mojito"))
+                .findFirst().ifPresent(recs::add);
+
+        // 2. Iced Coffee
+        items.stream()
+                .filter(i -> isCategory(i, "Coffee") && isColdOrIced(i))
+                .findFirst().ifPresent(recs::add);
+
+        // 3. Milkshakes
+        items.stream()
+                .filter(i -> isCategory(i, "Milkshakes"))
+                .findFirst().ifPresent(recs::add);
+
+        // 4. Other Cold Beverages (e.g. Lagoon / Peach Cooler)
+        items.stream()
+                .filter(i -> isCategory(i, "Cold Beverages") && !recs.contains(i))
+                .limit(2).forEach(recs::add);
+
+        // 5. Iced Tea if room
+        if (recs.size() < limit) {
+            items.stream()
+                    .filter(i -> isCategory(i, "Tea") && isColdOrIced(i) && !recs.contains(i))
+                    .findFirst().ifPresent(recs::add);
+        }
+
+        return recs.stream().distinct().limit(limit).collect(Collectors.toList());
+    }
+
+    private List<MenuItem> getChilledRecommendations(List<MenuItem> items, int limit) {
+        List<MenuItem> recs = new ArrayList<>();
+
+        // Prioritize: Mojito, Fruit Cooler, Cold Coffee, Thick Shake
+        items.stream().filter(i -> i.getName().toLowerCase().contains("mojito")).findFirst().ifPresent(recs::add);
+        items.stream().filter(i -> i.getName().toLowerCase().contains("cooler")).findFirst().ifPresent(recs::add);
+        items.stream().filter(i -> isCategory(i, "Coffee") && isColdOrIced(i)).findFirst().ifPresent(recs::add);
+        items.stream().filter(i -> isCategory(i, "Milkshakes")).findFirst().ifPresent(recs::add);
+
+        if (recs.size() < limit) {
+            items.stream().filter(i -> isCategory(i, "Cold Beverages") && !recs.contains(i)).forEach(recs::add);
+        }
+
+        return recs.stream().distinct().limit(limit).collect(Collectors.toList());
+    }
+
+    private List<MenuItem> getSummerRecommendations(List<MenuItem> items, int limit) {
+        List<MenuItem> recs = new ArrayList<>();
+
+        // Blue Curacao Lagoon, Virgin Mojito, Iced Hibiscus Green Tea, Cold Coffee
+        items.stream().filter(i -> i.getName().toLowerCase().contains("lagoon") || i.getName().toLowerCase().contains("curacao")).findFirst().ifPresent(recs::add);
+        items.stream().filter(i -> i.getName().toLowerCase().contains("mojito")).findFirst().ifPresent(recs::add);
+        items.stream().filter(i -> isCategory(i, "Tea") && isColdOrIced(i)).findFirst().ifPresent(recs::add);
+        items.stream().filter(i -> isCategory(i, "Coffee") && isColdOrIced(i)).findFirst().ifPresent(recs::add);
+
+        if (recs.size() < limit) {
+            items.stream().filter(i -> isCategory(i, "Cold Beverages") && !recs.contains(i)).forEach(recs::add);
+        }
+        if (recs.size() < limit) {
+            items.stream().filter(i -> isCategory(i, "Milkshakes") && !recs.contains(i)).forEach(recs::add);
+        }
+
+        return recs.stream().distinct().limit(limit).collect(Collectors.toList());
+    }
+
+    private List<MenuItem> getSpicyItems(List<MenuItem> items) {
+        return items.stream()
+                .filter(i -> {
+                    boolean spicyFlag = i.getSpicyLevel() != null &&
+                            (i.getSpicyLevel().equalsIgnoreCase("Medium") ||
+                             i.getSpicyLevel().equalsIgnoreCase("Spicy") ||
+                             i.getSpicyLevel().equalsIgnoreCase("Hot"));
+                    String desc = i.getDescription() != null ? i.getDescription().toLowerCase() : "";
+                    String name = i.getName().toLowerCase();
+                    boolean textSpicy = name.contains("tikka") || name.contains("peri") || name.contains("spicy") ||
+                                        desc.contains("fiery") || desc.contains("tandoori") || desc.contains("peri-peri") ||
+                                        desc.contains("jalapeño") || desc.contains("jalapeno") || desc.contains("arrabbiata");
+                    return spicyFlag || textSpicy;
+                })
+                .collect(Collectors.toList());
+    }
+
+    private List<MenuItem> getDessertItems(List<MenuItem> items) {
+        return items.stream()
+                .filter(i -> isCategory(i, "Desserts") ||
+                             i.getName().toLowerCase().contains("brownie") ||
+                             i.getName().toLowerCase().contains("cheesecake"))
+                .collect(Collectors.toList());
+    }
+
+    private List<MenuItem> getSweetShakes(List<MenuItem> items, int limit) {
+        return items.stream()
+                .filter(i -> isCategory(i, "Milkshakes"))
+                .limit(limit)
+                .collect(Collectors.toList());
+    }
+
+    private List<MenuItem> getHeartyMeals(List<MenuItem> items, int limit) {
+        List<MenuItem> recs = new ArrayList<>();
+        items.stream().filter(i -> isCategory(i, "Burgers")).findFirst().ifPresent(recs::add);
+        items.stream().filter(i -> isCategory(i, "Pizza")).findFirst().ifPresent(recs::add);
+        items.stream().filter(i -> isCategory(i, "Pasta")).findFirst().ifPresent(recs::add);
+        items.stream().filter(i -> isCategory(i, "Sandwiches")).findFirst().ifPresent(recs::add);
+        return recs.stream().distinct().limit(limit).collect(Collectors.toList());
+    }
+
+    private List<MenuItem> getSavoryItems(List<MenuItem> items, int limit) {
+        return items.stream()
+                .filter(i -> isCategory(i, "Sandwiches") || isCategory(i, "Burgers") ||
+                             isCategory(i, "Pasta") || isCategory(i, "Snacks & Starters"))
+                .limit(limit)
+                .collect(Collectors.toList());
+    }
+
+    private List<MenuItem> getCategoryItems(List<MenuItem> items, String categoryName) {
+        return items.stream()
+                .filter(i -> isCategory(i, categoryName))
+                .collect(Collectors.toList());
+    }
+
+    private List<MenuItem> getBalancedShowcase(List<MenuItem> items) {
+        List<MenuItem> recs = new ArrayList<>();
+        // 1 Cold drink / coffee
+        items.stream().filter(i -> isCategory(i, "Cold Beverages") || (isCategory(i, "Coffee") && isColdOrIced(i))).findFirst().ifPresent(recs::add);
+        // 1 Savory hearty dish
+        items.stream().filter(i -> isCategory(i, "Burgers") || isCategory(i, "Pizza")).findFirst().ifPresent(recs::add);
+        // 1 Dessert
+        items.stream().filter(i -> isCategory(i, "Desserts")).findFirst().ifPresent(recs::add);
+
+        if (recs.isEmpty()) {
+            recs.addAll(items.stream().limit(3).collect(Collectors.toList()));
+        }
+        return recs;
+    }
+
+    private boolean isCategory(MenuItem item, String categoryName) {
+        return item != null && item.getCategory() != null &&
+               item.getCategory().getName().equalsIgnoreCase(categoryName);
+    }
+
+    private boolean isColdOrIced(MenuItem item) {
+        if (item == null) return false;
+        String name = item.getName().toLowerCase();
+        String desc = item.getDescription() != null ? item.getDescription().toLowerCase() : "";
+        return name.contains("cold") || name.contains("iced") || name.contains("chilled") ||
+               desc.contains("cold") || desc.contains("chilled") || desc.contains("ice");
+    }
+
+    private List<String> generatePairings(List<MenuItemDto> selected, List<MenuItem> allItems, String query) {
         List<String> pairings = new ArrayList<>();
+        String lower = (query != null) ? query.toLowerCase() : "";
+
+        boolean isColdQuery = detectHotWeatherIntent(lower) || detectSummerIntent(lower, false) || detectColdDrinksIntent(lower, false);
+        boolean isSpicyQuery = detectSpicyIntent(lower);
+        boolean isDessertQuery = detectDessertIntent(lower);
+
+        if (isColdQuery) {
+            pairings.add("Pair your chilled beverage with our Cheesy Garlic Bread or French Fries for a classic cafe break!");
+            pairings.add("Enjoy alongside our Warm Belgian Chocolate Brownie for the ultimate sweet-and-chilled combination!");
+            return pairings;
+        }
+
+        if (isSpicyQuery) {
+            pairings.add("Cool down the fiery heat with our refreshing Classic Virgin Mojito or Thick Cold Coffee!");
+            pairings.add("Best enjoyed with our Cheesy Garlic Bread to balance the spices!");
+            return pairings;
+        }
+
+        if (isDessertQuery) {
+            pairings.add("Balances delightfully with an Artisanal Cappuccino or Classic Double Espresso!");
+            pairings.add("Pairs wonderfully with our hot Royal Earl Grey tea!");
+            return pairings;
+        }
+
         if (selected == null || selected.isEmpty()) {
-            pairings.add("Farmhouse Pizza + Classic Virgin Mojito");
-            pairings.add("White Sauce Pasta + Cheesy Garlic Bread");
-            pairings.add("Veg Burger + Peri-Peri French Fries & Cold Coffee");
-            pairings.add("Artisanal Cappuccino + Warm Belgian Chocolate Brownie");
+            pairings.add("Pair with our handcrafted Cold Coffee or Virgin Mojito for a complete feast!");
             return pairings;
         }
 
@@ -263,7 +579,7 @@ public class AIService {
             } else if (name.contains("coffee") || cat.contains("coffee")) {
                 pairings.add("Pairs delightfully with our Warm Belgian Chocolate Brownie or New York Cheesecake");
             } else if (name.contains("shake") || cat.contains("shake")) {
-                pairings.add("Balances impeccably with a Loaded Mexican Nachos or Cheese Burger");
+                pairings.add("Balances impeccably with Loaded Mexican Nachos or Cheesy Garlic Bread");
             } else if (name.contains("brownie") || name.contains("cheesecake") || cat.contains("dessert")) {
                 pairings.add("Balances deliciously with an Artisanal Cappuccino or Classic Double Espresso");
             }
@@ -290,18 +606,36 @@ public class AIService {
     private String callGeminiApi(String userQuery, List<MenuItem> menuItems, AIChatRequest request) {
         String url = "https://generativelanguage.googleapis.com/v1beta/models/" + geminiModel + ":generateContent?key=" + geminiApiKey;
 
-        StringBuilder menuContext = new StringBuilder("Brew Haven Cafe Menu:\n");
+        StringBuilder menuContext = new StringBuilder("Brew Haven Cafe Live Menu:\n");
         for (MenuItem item : menuItems) {
             menuContext.append("- ").append(item.getName())
+                    .append(" [Category: ").append(item.getCategory() != null ? item.getCategory().getName() : "General").append("]")
                     .append(" (Rs. ").append(item.getPrice()).append(", ")
                     .append(item.getIsVegetarian() ? "Veg" : "Non-Veg").append("): ")
                     .append(item.getDescription()).append("\n");
         }
 
-        String prompt = "You are the friendly, expert AI Barista at Brew Haven Cafe. " +
-                "Help the user by recommending items strictly from the cafe menu provided below. " +
-                "Be warm, concise, and enthusiastic. Provide pairing advice.\n\n" +
-                menuContext + "\n\nUser Question: " + userQuery;
+        StringBuilder historyContext = new StringBuilder();
+        if (request != null && request.getConversationHistory() != null && !request.getConversationHistory().isEmpty()) {
+            historyContext.append("\nRecent Conversation History:\n");
+            for (String turn : request.getConversationHistory()) {
+                historyContext.append(turn).append("\n");
+            }
+        }
+
+        String prompt = "You are the friendly, expert AI Barista at Brew Haven Cafe.\n" +
+                "Help the user by recommending items strictly from the cafe menu provided below.\n" +
+                "CRITICAL RULES:\n" +
+                "1. Understand customer intent, weather, and seasonal preferences:\n" +
+                "   - If the customer mentions heat, summer, feeling hot, or asks for cold drinks, suggest ONLY cold beverages, mojitos, milkshakes, and iced coffee. DO NOT suggest pizzas or hot food for cold drink queries.\n" +
+                "   - If the customer says 'I mean it's summer' or clarifies, understand this context follows their previous message about heat.\n" +
+                "   - If the customer asks for spicy food, suggest spicy items from the menu.\n" +
+                "   - If the customer asks for dessert, suggest desserts.\n" +
+                "2. Recommend items ONLY from the live menu below with exact names and prices. Never invent dishes.\n" +
+                "3. Be warm, natural, and concise.\n\n" +
+                menuContext + "\n" +
+                historyContext + "\n" +
+                "Customer Message: " + userQuery;
 
         Map<String, Object> part = Map.of("text", prompt);
         Map<String, Object> content = Map.of("parts", List.of(part));
@@ -327,19 +661,33 @@ public class AIService {
     private String callGroqApi(String userQuery, List<MenuItem> menuItems, AIChatRequest request) {
         String url = "https://api.groq.com/openai/v1/chat/completions";
 
-        StringBuilder menuContext = new StringBuilder("Brew Haven Cafe Menu:\n");
+        StringBuilder menuContext = new StringBuilder("Brew Haven Cafe Live Menu:\n");
         for (MenuItem item : menuItems) {
             menuContext.append("- ").append(item.getName())
+                    .append(" [Category: ").append(item.getCategory() != null ? item.getCategory().getName() : "General").append("]")
                     .append(" (Rs. ").append(item.getPrice()).append(", ")
                     .append(item.getIsVegetarian() ? "Veg" : "Non-Veg").append("): ")
                     .append(item.getDescription()).append("\n");
         }
 
-        String systemPrompt = "You are the expert AI Barista at Brew Haven Cafe. Suggest delicious items strictly from the cafe menu. " +
-                "Be polite, inviting, and include pairing ideas.";
+        StringBuilder historyContext = new StringBuilder();
+        if (request != null && request.getConversationHistory() != null && !request.getConversationHistory().isEmpty()) {
+            historyContext.append("\nRecent Conversation History:\n");
+            for (String turn : request.getConversationHistory()) {
+                historyContext.append(turn).append("\n");
+            }
+        }
+
+        String systemPrompt = "You are the expert AI Barista at Brew Haven Cafe. Suggest delicious items strictly from the cafe menu.\n" +
+                "CRITICAL RULES:\n" +
+                "1. If customer mentions heat, summer, or asks for cold drinks, suggest ONLY cold beverages, mojitos, milkshakes, and iced coffee. DO NOT suggest pizzas or hot food for cold drink queries.\n" +
+                "2. If customer says 'I mean it's summer' or clarifies, understand this context follows their previous message about heat.\n" +
+                "3. If customer asks for spicy food, suggest spicy items.\n" +
+                "4. If customer asks for dessert, suggest desserts.\n" +
+                "5. Suggest ONLY items from the provided menu. Be polite and concise.";
 
         List<Map<String, String>> messages = List.of(
-                Map.of("role", "system", "content", systemPrompt + "\n" + menuContext),
+                Map.of("role", "system", "content", systemPrompt + "\n\n" + menuContext + "\n" + historyContext),
                 Map.of("role", "user", "content", userQuery)
         );
 

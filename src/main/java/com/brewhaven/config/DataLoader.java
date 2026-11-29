@@ -29,7 +29,10 @@ public class DataLoader implements CommandLineRunner {
     private final javax.sql.DataSource dataSource;
     private final Environment environment;
 
-    @Value("${app.security.seed-demo-users:true}")
+    @Value("${app.demo.mode:${APP_DEMO_MODE:false}}")
+    private boolean demoMode;
+
+    @Value("${app.security.seed-demo-users:${APP_SEED_DEMO_USERS:false}}")
     private boolean seedDemoUsers;
 
     @Value("${app.security.initial-admin.email:admin@brewhaven.com}")
@@ -150,14 +153,18 @@ public class DataLoader implements CommandLineRunner {
     public boolean isProductionEnvironment() {
         if (environment == null) return false;
         return environment.matchesProfiles("prod", "production") ||
-               ("mysql".equalsIgnoreCase(environment.getProperty("spring.profiles.active")) && !seedDemoUsers);
+               ("mysql".equalsIgnoreCase(environment.getProperty("spring.profiles.active")) && !isDemoMode());
+    }
+
+    public boolean isDemoMode() {
+        if (environment != null && environment.matchesProfiles("prod", "production") && !demoMode) {
+            return false;
+        }
+        return demoMode || seedDemoUsers;
     }
 
     public boolean shouldSeedDemoUsers() {
-        if (isProductionEnvironment()) {
-            return false;
-        }
-        return seedDemoUsers;
+        return isDemoMode();
     }
 
     private void backfillExistingUsers() {
@@ -169,23 +176,6 @@ public class DataLoader implements CommandLineRunner {
                     u.setUsername(u.getName() != null && !u.getName().trim().isEmpty() ? u.getName().trim() : u.getEmail());
                     modified = true;
                 }
-                // Only sync demo accounts in development/test mode if demo accounts are explicitly enabled
-                if (shouldSeedDemoUsers()) {
-                    if ("staff@brewhaven.com".equalsIgnoreCase(u.getEmail())) {
-                        if (Boolean.TRUE.equals(u.getMustChangePassword()) || !passwordEncoder.matches("staff123", u.getPassword())) {
-                            u.setPassword(passwordEncoder.encode("staff123"));
-                            u.setMustChangePassword(false);
-                            modified = true;
-                        }
-                    }
-                    if ("admin@brewhaven.com".equalsIgnoreCase(u.getEmail())) {
-                        if (Boolean.TRUE.equals(u.getMustChangePassword()) || !passwordEncoder.matches("admin123", u.getPassword())) {
-                            u.setPassword(passwordEncoder.encode("admin123"));
-                            u.setMustChangePassword(false);
-                            modified = true;
-                        }
-                    }
-                }
                 if (modified) {
                     userRepository.save(u);
                 }
@@ -196,12 +186,40 @@ public class DataLoader implements CommandLineRunner {
     }
 
     private void seedUsers() {
-        seedOrProvisionAdmin();
-        if (shouldSeedDemoUsers()) {
+        if (isDemoMode()) {
+            seedDemoAdmin();
             seedDemoStaffAndCustomer();
         } else {
-            logger.info("Production mode active: Seed demo customer and staff accounts will NOT be created.");
+            seedOrProvisionAdmin();
+            logger.info("Normal production mode active: Demo accounts will NOT be created automatically.");
         }
+    }
+
+    private void seedDemoAdmin() {
+        if (userRepository.existsByEmail("admin@brewhaven.com")) {
+            logger.info("Demo admin account already exists (admin@brewhaven.com). Skipping creation to avoid overwrite.");
+            return;
+        }
+
+        String email = "admin@brewhaven.com";
+        String name = (initialAdminName != null && !initialAdminName.trim().isEmpty())
+                ? initialAdminName.trim()
+                : "Admin Officer";
+        String phone = (initialAdminPhone != null && !initialAdminPhone.trim().isEmpty())
+                ? initialAdminPhone.trim()
+                : "9876543210";
+
+        User admin = new User(
+                name,
+                name,
+                email,
+                passwordEncoder.encode("admin123"),
+                phone,
+                Role.ROLE_ADMIN
+        );
+        admin.setMustChangePassword(false);
+        userRepository.save(admin);
+        logger.info("Demo administrator created with email: admin@brewhaven.com and role: ROLE_ADMIN");
     }
 
     private void seedOrProvisionAdmin() {
@@ -238,22 +256,7 @@ public class DataLoader implements CommandLineRunner {
             return;
         }
 
-        // Case 2: Development / Test mode (demo seeding enabled)
-        if (shouldSeedDemoUsers()) {
-            User admin = new User(
-                    name,
-                    email,
-                    passwordEncoder.encode("admin123"),
-                    phone,
-                    Role.ROLE_ADMIN
-            );
-            admin.setMustChangePassword(false);
-            userRepository.save(admin);
-            logger.info("Development demo administrator created for email: {} (Default demo credentials active).", email);
-            return;
-        }
-
-        // Case 3: Production startup without ADMIN_PASSWORD -> Generate secure one-time setup temporary password
+        // Case 2: Production startup without ADMIN_PASSWORD -> Generate secure one-time setup temporary password
         String generatedPassword = generateSecureOneTimePassword();
         User admin = new User(
                 name,
@@ -284,25 +287,33 @@ public class DataLoader implements CommandLineRunner {
         if (!userRepository.existsByEmail("staff@brewhaven.com")) {
             User staff = new User(
                     "Barista Staff",
+                    "Barista Staff",
                     "staff@brewhaven.com",
                     passwordEncoder.encode("staff123"),
                     "9876543211",
                     Role.ROLE_STAFF
             );
+            staff.setMustChangePassword(false);
             userRepository.save(staff);
-            logger.info("Development demo staff user seeded: staff@brewhaven.com");
+            logger.info("Demo staff user seeded: staff@brewhaven.com with role: ROLE_STAFF");
+        } else {
+            logger.info("Demo staff account already exists (staff@brewhaven.com). Skipping creation to avoid overwrite.");
         }
 
         if (!userRepository.existsByEmail("customer@brewhaven.com")) {
             User customer = new User(
+                    "Aarav Sharma",
                     "Aarav Sharma",
                     "customer@brewhaven.com",
                     passwordEncoder.encode("customer123"),
                     "9876543212",
                     Role.ROLE_CUSTOMER
             );
+            customer.setMustChangePassword(false);
             userRepository.save(customer);
-            logger.info("Development demo customer user seeded: customer@brewhaven.com");
+            logger.info("Demo customer user seeded: customer@brewhaven.com with role: ROLE_CUSTOMER");
+        } else {
+            logger.info("Demo customer account already exists (customer@brewhaven.com). Skipping creation to avoid overwrite.");
         }
     }
 
