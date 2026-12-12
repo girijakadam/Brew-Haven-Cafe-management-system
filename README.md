@@ -57,9 +57,6 @@ Use these accounts to explore the different application roles.
 
 ## 📸 Application Screenshots
 
-### Homepage
-![Homepage](screenshots/homepage.png)
-
 ### Registration
 ![Registration](screenshots/registration.png)
 
