@@ -16,6 +16,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 @RestController
@@ -42,6 +43,13 @@ public class AuthController {
         boolean activeDemo = (demoMode || seedDemoUsers) && !isProd;
         Map<String, Object> map = new HashMap<>();
         map.put("demoMode", activeDemo);
+        if (activeDemo) {
+            Map<String, Map<String, String>> credentials = new LinkedHashMap<>();
+            credentials.put("CUSTOMER", Map.of("email", "customer@brewhaven.com", "password", "customer123"));
+            credentials.put("STAFF", Map.of("email", "staff@brewhaven.com", "password", "staff123"));
+            credentials.put("ADMIN", Map.of("email", "admin@brewhaven.com", "password", "admin123"));
+            map.put("credentials", credentials);
+        }
         return ResponseEntity.ok(map);
     }
 

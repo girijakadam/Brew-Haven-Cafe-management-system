@@ -627,6 +627,99 @@ body {
     border-color: var(--primary);
 }
 
+.demo-credentials-box {
+    margin-top: 0.85rem;
+    padding: 0.65rem 0.85rem;
+    background: var(--bg-cream);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    font-size: 0.82rem;
+    line-height: 1.45;
+}
+
+.demo-credentials-title {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--primary-dark);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 0.4rem;
+}
+
+.demo-cred-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.2rem 0;
+}
+
+.demo-cred-text {
+    display: flex;
+    align-items: baseline;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+    min-width: 0;
+    flex: 1;
+}
+
+.demo-cred-label {
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.demo-cred-value {
+    color: var(--primary-dark);
+    font-weight: 600;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+
+.demo-copy-btn {
+    background: var(--bg-surface);
+    color: var(--primary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 0.18rem 0.55rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: var(--transition);
+}
+
+.demo-copy-btn:hover {
+    background: var(--primary);
+    color: #fff;
+    border-color: var(--primary);
+}
+
+.demo-copy-btn.copied {
+    background: var(--success);
+    color: #fff;
+    border-color: var(--success);
+}
+
+@media (max-width: 480px) {
+    .modal-content {
+        width: 95%;
+        max-height: 92vh;
+    }
+
+    .modal-header {
+        padding: 1rem 1.15rem;
+    }
+
+    .modal-body {
+        padding: 1.15rem;
+    }
+
+    .demo-credentials-box {
+        padding: 0.6rem 0.7rem;
+    }
+}
+
 .bill-summary {
     background: var(--bg-cream);
     border-radius: var(--radius-sm);

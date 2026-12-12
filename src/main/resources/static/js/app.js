@@ -22,23 +22,39 @@ const state = {
     selectedTable: null,
     paymentMethod: 'UPI',
     demoMode: false,
+    demoCredentials: null,
     demoConfigLoaded: false
 };
 
+let demoConfigPromise = null;
+
 async function fetchDemoConfig() {
-    try {
-        const res = await fetch(`${API_BASE}/auth/demo-config`);
-        if (res.ok) {
-            const data = await res.json();
-            state.demoMode = !!data.demoMode;
-        } else {
-            state.demoMode = false;
-        }
-    } catch (e) {
-        state.demoMode = false;
-    } finally {
-        state.demoConfigLoaded = true;
+    if (demoConfigPromise) {
+        return demoConfigPromise;
     }
+    demoConfigPromise = (async () => {
+        try {
+            const res = await fetch(`${API_BASE}/auth/demo-config`);
+            if (res.ok) {
+                const data = await res.json();
+                state.demoMode = Boolean(data.demoMode && data.credentials);
+                state.demoCredentials = state.demoMode ? data.credentials : null;
+                state.demoConfigLoaded = true;
+            } else {
+                state.demoMode = false;
+                state.demoCredentials = null;
+                state.demoConfigLoaded = false;
+            }
+        } catch (e) {
+            state.demoMode = false;
+            state.demoCredentials = null;
+            state.demoConfigLoaded = false;
+        } finally {
+            demoConfigPromise = null;
+            refreshOpenLoginModalDemoCredentials();
+        }
+    })();
+    return demoConfigPromise;
 }
 
 // Cart isolation storage utilities
@@ -787,18 +803,85 @@ function clearPasswordFields() {
 
 let currentLoginRole = 'CUSTOMER';
 
+function normalizeLoginRole(role) {
+    if (role === true) return 'STAFF';
+    if (role === false || !role) return 'CUSTOMER';
+    const normalized = String(role).trim().toUpperCase().replace(/^ROLE_/, '');
+    if (normalized === 'CUSTOMER' || normalized === 'STAFF' || normalized === 'ADMIN') {
+        return normalized;
+    }
+    return 'CUSTOMER';
+}
+
+function buildDemoCredentialsHtml(role) {
+    const normalizedRole = normalizeLoginRole(role);
+    const roleCreds = (state.demoMode && state.demoCredentials) ? state.demoCredentials[normalizedRole] : null;
+    if (!roleCreds || !roleCreds.email || !roleCreds.password) {
+        return '';
+    }
+    return `
+        <div class="demo-credentials-box" id="demoCredentialsBox">
+            <div class="demo-credentials-title">Demo Login Credentials</div>
+            <div class="demo-cred-row">
+                <div class="demo-cred-text">
+                    <span class="demo-cred-label">Email:</span>
+                    <strong class="demo-cred-value" id="demoCredEmail">${escapeHtml(roleCreds.email)}</strong>
+                </div>
+                <button type="button" class="demo-copy-btn" onclick="copyDemoCredential('email', this)" aria-label="Copy demo email">Copy</button>
+            </div>
+            <div class="demo-cred-row">
+                <div class="demo-cred-text">
+                    <span class="demo-cred-label">Password:</span>
+                    <strong class="demo-cred-value" id="demoCredPassword">${escapeHtml(roleCreds.password)}</strong>
+                </div>
+                <button type="button" class="demo-copy-btn" onclick="copyDemoCredential('password', this)" aria-label="Copy demo password">Copy</button>
+            </div>
+        </div>
+    `;
+}
+
+function refreshOpenLoginModalDemoCredentials() {
+    const modal = document.getElementById('authModal');
+    const body = document.getElementById('authModalBody');
+    if (!modal || !body || !modal.classList.contains('active')) return;
+    const loginForm = body.querySelector('form');
+    if (!loginForm || !document.getElementById('loginIdentifier')) return;
+
+    const existingBox = document.getElementById('demoCredentialsBox');
+    const demoHtml = buildDemoCredentialsHtml(currentLoginRole);
+
+    if (existingBox) {
+        if (demoHtml) {
+            existingBox.outerHTML = demoHtml;
+        } else {
+            existingBox.remove();
+        }
+    } else if (demoHtml) {
+        loginForm.insertAdjacentHTML('afterend', demoHtml);
+    }
+}
+
 async function openLoginModal(role = 'CUSTOMER') {
-    if (role === true) role = 'STAFF';
-    if (role === false || !role) role = 'CUSTOMER';
-    currentLoginRole = role;
+    const normalizedRole = normalizeLoginRole(role);
+    currentLoginRole = normalizedRole;
 
     if (!state.demoConfigLoaded) {
         await fetchDemoConfig();
     }
-    renderLoginModal(role);
+    renderLoginModal(normalizedRole, { skipConfigFetch: true });
 }
 
-function renderLoginModal(role = 'CUSTOMER') {
+function escapeHtml(str) {
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function renderLoginModal(role = 'CUSTOMER', options = {}) {
+    role = normalizeLoginRole(role);
     currentLoginRole = role;
     const body = document.getElementById('authModalBody');
     if (!body) return;
@@ -809,28 +892,7 @@ function renderLoginModal(role = 'CUSTOMER') {
     let identifierPlaceholder = 'e.g. customer@brewhaven.com or Aarav Sharma';
     let identifierType = 'text';
 
-    let demoHtml = '';
-    if (state.demoMode) {
-        let demoEmail = 'customer@brewhaven.com';
-        let demoPassword = 'customer123';
-        if (role === 'STAFF') {
-            demoEmail = 'staff@brewhaven.com';
-            demoPassword = 'staff123';
-        } else if (role === 'ADMIN') {
-            demoEmail = 'admin@brewhaven.com';
-            demoPassword = 'admin123';
-        }
-
-        demoHtml = `
-            <div class="demo-credentials-box" style="margin-top:0.85rem; padding:0.65rem 0.85rem; background:var(--bg-cream); border:1px solid var(--border-color); border-radius:var(--radius-sm); font-size:0.83rem; line-height:1.5;">
-                <div><span style="color:var(--text-muted);">Demo Email:</span> <strong>${demoEmail}</strong></div>
-                <div><span style="color:var(--text-muted);">Demo Password:</span> <strong>${demoPassword}</strong></div>
-                <div style="margin-top:0.35rem; text-align:right;">
-                    <button type="button" class="btn-outline" style="padding:0.25rem 0.65rem; font-size:0.78rem; font-weight:600; cursor:pointer;" onclick="fillDemoCredentials('${demoEmail}', '${demoPassword}')">Fill Demo Credentials</button>
-                </div>
-            </div>
-        `;
-    }
+    const demoHtml = buildDemoCredentialsHtml(role);
 
     if (role === 'STAFF') {
         roleTitle = 'Staff & Barista Sign In';
@@ -879,6 +941,10 @@ function renderLoginModal(role = 'CUSTOMER') {
 
     openModal('authModal');
     clearPasswordFields();
+
+    if (!options.skipConfigFetch && !state.demoConfigLoaded) {
+        fetchDemoConfig();
+    }
 }
 
 function switchLoginRole(newRole) {
@@ -887,11 +953,56 @@ function switchLoginRole(newRole) {
     clearPasswordFields();
 }
 
-function fillDemoCredentials(identifier, password) {
-    const idEl = document.getElementById('loginIdentifier');
-    const pwdEl = document.getElementById('loginPassword');
-    if (idEl) idEl.value = identifier;
-    if (pwdEl) pwdEl.value = password;
+async function copyDemoCredential(field, btnEl) {
+    const roleCreds = (state.demoMode && state.demoCredentials) ? state.demoCredentials[currentLoginRole] : null;
+    if (!roleCreds || !roleCreds[field]) return;
+
+    const value = roleCreds[field];
+    let copied = false;
+
+    if (navigator.clipboard && window.isSecureContext) {
+        try {
+            await navigator.clipboard.writeText(value);
+            copied = true;
+        } catch (e) {
+            copied = false;
+        }
+    }
+
+    if (!copied) {
+        const textarea = document.createElement('textarea');
+        textarea.value = value;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        textarea.style.pointerEvents = 'none';
+        document.body.appendChild(textarea);
+        textarea.select();
+        try {
+            copied = document.execCommand('copy');
+        } catch (e) {
+            copied = false;
+        }
+        document.body.removeChild(textarea);
+    }
+
+    if (copied) {
+        if (btnEl) {
+            const originalText = btnEl.dataset.originalText || btnEl.textContent;
+            btnEl.dataset.originalText = originalText;
+            btnEl.textContent = 'Copied!';
+            btnEl.classList.add('copied');
+            if (btnEl._copyTimer) clearTimeout(btnEl._copyTimer);
+            btnEl._copyTimer = setTimeout(() => {
+                btnEl.textContent = originalText;
+                btnEl.classList.remove('copied');
+            }, 1500);
+        }
+        const label = field === 'email' ? 'Email' : 'Password';
+        showToast(`${label} copied to clipboard`, 'success');
+    } else {
+        showToast('Unable to copy automatically. Please copy manually.', 'error');
+    }
 }
 
 function openRegisterModal() {
