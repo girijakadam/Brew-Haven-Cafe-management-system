@@ -55,6 +55,33 @@ Use these accounts to explore the different application roles.
 
 **Note:** These are public demonstration credentials, not private production accounts. Please do not enter real personal or payment information.
 
+## 📸 Application Screenshots
+
+### Homepage
+![Homepage](screenshots/homepage.png)
+
+### Registration
+![Registration](screenshots/registration.png)
+
+### Login
+![Login](screenshots/login.png)
+
+### Customer Dashboard
+![Customer Dashboard](screenshots/customer_dashboard.png)
+
+### Order Management
+![Order Management](screenshots/order.png)
+
+### Staff Dashboard
+![Staff Dashboard](screenshots/staff_dashboard.png)
+
+### Admin Dashboard
+![Admin Dashboard](screenshots/admin_dashboard.png)
+
+### Menu Management
+![Menu Management](screenshots/menu_management.png) 
+
+
 ## 🚀 Live Demo
 
 Visit the deployed application:
